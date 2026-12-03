@@ -2,7 +2,8 @@ const { URL } = require('url');
 const { randomUUID } = require('crypto');
 const AppError = require('../utils/appError');
 const catchAsync = require('../middleware/catchAsync');
-const { uploadBuffer, destroyResource, getOriginalFilename } = require('../config/cloudinary');
+const sendStoredFile = require('../utils/sendStoredFile');
+const { saveBuffer, removeStoredFile } = require('../config/fileStorage');
 const { sendAccessRequestEmail } = require('../utils/mailer');
 const { getUserById, findUsers } = require('../models/userModel');
 const {
@@ -12,6 +13,7 @@ const {
   updateAccessRequestStatus,
   updateSentAccessRequest,
   uploadReceivedPaper,
+  findAccessRequestPaper,
 } = require('../models/accessRequestModel');
 
 function text(value) {
@@ -29,9 +31,9 @@ function serializeReceivedRequest(request) {
       institution: request.sender_institution,
     },
     shareLink: request.share_link,
-    paper: request.paper_url
+    paper: request.paper_storage_key
       ? {
-          url: request.paper_url,
+          url: `/api/access-requests/${request.id}/paper`,
           originalFilename: request.paper_original_filename,
           uploadedAt: request.paper_uploaded_at,
         }
@@ -56,9 +58,9 @@ function serializeSentRequest(request) {
       institution: request.recipient_institution,
     },
     shareLink: request.share_link,
-    paper: request.paper_url
+    paper: request.paper_storage_key
       ? {
-          url: request.paper_url,
+          url: `/api/access-requests/${request.id}/paper`,
           originalFilename: request.paper_original_filename,
           uploadedAt: request.paper_uploaded_at,
         }
@@ -234,31 +236,31 @@ exports.updateStatus = catchAsync(async (req, res, next) => {
 exports.uploadPaper = catchAsync(async (req, res, next) => {
   if (!req.file) return next(new AppError('A PDF file is required.', 400));
 
-  const cloudinaryResult = await uploadBuffer(req.file.buffer, {
-    folder: `cilab/${req.user.id}/access-request-papers`,
-    resource_type: 'raw',
-    public_id: getOriginalFilename(req.file.originalname),
-    overwrite: false,
-  });
-
-  const request = await uploadReceivedPaper(req.params.id, req.user.id, {
-    publicId: cloudinaryResult.public_id,
-    url: cloudinaryResult.secure_url,
-    originalFilename: req.file.originalname,
-    mimeType: req.file.mimetype,
-    fileSize: req.file.size,
-  });
+  const fileKey = await saveBuffer(req.file.buffer, 'access-request-papers', req.file.originalname);
+  let request;
+  try {
+    request = await uploadReceivedPaper(req.params.id, req.user.id, {
+      storageKey: fileKey,
+      url: `/api/access-requests/${req.params.id}/paper`,
+      originalFilename: req.file.originalname,
+      mimeType: req.file.mimetype,
+      fileSize: req.file.size,
+    });
+  } catch (error) {
+    await removeStoredFile(fileKey);
+    throw error;
+  }
 
   if (!request) {
-    await destroyResource(cloudinaryResult.public_id, { resource_type: 'raw' });
+    await removeStoredFile(fileKey);
     return next(new AppError('Request was not found, has expired, or cannot receive a paper.', 404));
   }
 
-  if (request.previous_paper_public_id && request.previous_paper_public_id !== cloudinaryResult.public_id) {
+  if (request.previous_paper_storage_key && request.previous_paper_storage_key !== fileKey) {
     try {
-      await destroyResource(request.previous_paper_public_id, { resource_type: 'raw' });
+      await removeStoredFile(request.previous_paper_storage_key);
     } catch (error) {
-      console.error('Unable to remove the previous requested paper from Cloudinary:', error);
+      console.error('Unable to remove the previous requested paper from disk:', error);
     }
   }
 
@@ -271,5 +273,16 @@ exports.uploadPaper = catchAsync(async (req, res, next) => {
       uploadedAt: request.paper_uploaded_at,
     },
     status: request.status,
+  });
+});
+
+exports.downloadRequestPaper = catchAsync(async (req, res, next) => {
+  const paper = await findAccessRequestPaper(req.params.id, req.user.id);
+  if (!paper) return next(new AppError('Requested paper not found.', 404));
+
+  await sendStoredFile(res, paper.paper_storage_key, {
+    mimeType: paper.paper_mime_type || 'application/pdf',
+    filename: paper.paper_original_filename,
+    notFoundMessage: 'Unable to retrieve the requested paper from disk.',
   });
 });

@@ -63,12 +63,33 @@ async function initializeDb() {
       original_filename TEXT NOT NULL,
       mime_type TEXT NOT NULL,
       file_size BIGINT NOT NULL,
-      cloudinary_public_id TEXT NOT NULL,
-      cloudinary_url TEXT NOT NULL,
+      storage_key TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
+  await pool.query(`ALTER TABLE uploads ADD COLUMN IF NOT EXISTS storage_key TEXT`);
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'uploads' AND column_name = 'cloudinary_public_id'
+      ) THEN
+        UPDATE uploads
+           SET storage_key = cloudinary_public_id
+         WHERE storage_key IS NULL;
+        ALTER TABLE uploads ALTER COLUMN cloudinary_public_id DROP NOT NULL;
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'uploads' AND column_name = 'cloudinary_url'
+      ) THEN
+        ALTER TABLE uploads ALTER COLUMN cloudinary_url DROP NOT NULL;
+      END IF;
+    END $$;
+  `);
+  await pool.query(`ALTER TABLE uploads ALTER COLUMN storage_key SET NOT NULL`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS access_requests (
       id UUID PRIMARY KEY,
@@ -79,7 +100,7 @@ async function initializeDb() {
       share_link TEXT NOT NULL,
       message TEXT,
       expires_at TIMESTAMPTZ,
-      paper_public_id TEXT,
+      paper_storage_key TEXT,
       paper_url TEXT,
       paper_original_filename TEXT,
       paper_mime_type TEXT,
@@ -157,9 +178,9 @@ async function initializeDb() {
       END IF;
       IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns
-        WHERE table_schema = 'public' AND table_name = 'access_requests' AND column_name = 'paper_public_id'
+        WHERE table_schema = 'public' AND table_name = 'access_requests' AND column_name = 'paper_storage_key'
       ) THEN
-        ALTER TABLE access_requests ADD COLUMN paper_public_id TEXT;
+        ALTER TABLE access_requests ADD COLUMN paper_storage_key TEXT;
       END IF;
       IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns
@@ -336,7 +357,7 @@ async function initializeDb() {
       event_at TIMESTAMPTZ,
       venue TEXT,
       poster TEXT,
-      poster_public_id TEXT,
+      poster_storage_key TEXT,
       poster_original_filename TEXT,
       poster_mime_type TEXT,
       extra_fields JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -349,10 +370,31 @@ async function initializeDb() {
   await pool.query(`ALTER TABLE announcements ADD COLUMN IF NOT EXISTS event_at TIMESTAMPTZ`);
   await pool.query(`ALTER TABLE announcements ADD COLUMN IF NOT EXISTS venue TEXT`);
   await pool.query(`ALTER TABLE announcements ADD COLUMN IF NOT EXISTS poster TEXT`);
-  await pool.query(`ALTER TABLE announcements ADD COLUMN IF NOT EXISTS poster_public_id TEXT`);
+  await pool.query(`ALTER TABLE announcements ADD COLUMN IF NOT EXISTS poster_storage_key TEXT`);
   await pool.query(`ALTER TABLE announcements ADD COLUMN IF NOT EXISTS poster_original_filename TEXT`);
   await pool.query(`ALTER TABLE announcements ADD COLUMN IF NOT EXISTS poster_mime_type TEXT`);
   await pool.query(`ALTER TABLE announcements ADD COLUMN IF NOT EXISTS extra_fields JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'access_requests' AND column_name = 'paper_public_id'
+      ) THEN
+        UPDATE access_requests
+           SET paper_storage_key = paper_public_id
+         WHERE paper_storage_key IS NULL;
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'announcements' AND column_name = 'poster_public_id'
+      ) THEN
+        UPDATE announcements
+           SET poster_storage_key = poster_public_id
+         WHERE poster_storage_key IS NULL;
+      END IF;
+    END $$;
+  `);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS announcements_kind_status_idx
       ON announcements (kind, status, updated_at DESC);

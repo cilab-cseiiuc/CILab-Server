@@ -1,5 +1,5 @@
 const catchAsync = require('../middleware/catchAsync');
-const { getPrivateDownloadUrl } = require('../config/cloudinary');
+const sendStoredFile = require('../utils/sendStoredFile');
 const {
   findPublishedUploads,
   searchPublishedUploads,
@@ -16,7 +16,7 @@ function serializeResearchUpload(upload) {
     metadata: upload.upload_type === 'paper'
       ? { ...metadata, is_featured: metadata.is_featured === true }
       : metadata,
-    cloudinary_url: `/api/research/${upload.id}/${fileRoute}`,
+    file_url: `/api/research/${upload.id}/${fileRoute}`,
   };
 }
 
@@ -50,41 +50,34 @@ exports.downloadPaper = catchAsync(async (req, res, next) => {
   const upload = await findPublishedUploadById(req.params.id);
   if (!upload) return next(new AppError('Paper not found.', 404));
 
-  const response = await fetch(getPrivateDownloadUrl(upload.cloudinary_public_id));
-  if (!response.ok) return next(new AppError('Unable to retrieve the paper.', 502));
-
-  res.setHeader('Content-Type', upload.mime_type || 'application/pdf');
-  res.setHeader(
-    'Content-Disposition',
-    `attachment; filename="${String(upload.original_filename || 'paper.pdf').replace(/[%"'\r\n]/g, '_')}"`
-  );
-  res.send(Buffer.from(await response.arrayBuffer()));
+  await sendStoredFile(res, upload.storage_key, {
+    mimeType: upload.mime_type || 'application/pdf',
+    filename: upload.original_filename || 'paper.pdf',
+    disposition: 'attachment',
+    notFoundMessage: 'Unable to retrieve the paper from disk.',
+  });
 });
 
 exports.previewPaper = catchAsync(async (req, res, next) => {
   const upload = await findPublishedUploadById(req.params.id);
   if (!upload) return next(new AppError('Paper not found.', 404));
 
-  const response = await fetch(getPrivateDownloadUrl(upload.cloudinary_public_id));
-  if (!response.ok) return next(new AppError('Unable to retrieve the paper.', 502));
-
-  res.setHeader('Content-Type', upload.mime_type || 'application/pdf');
-  res.setHeader('Content-Disposition', 'inline');
-  res.send(Buffer.from(await response.arrayBuffer()));
+  await sendStoredFile(res, upload.storage_key, {
+    mimeType: upload.mime_type || 'application/pdf',
+    notFoundMessage: 'Unable to retrieve the paper from disk.',
+  });
 });
 
 async function deliverPresentation(req, res, next, disposition) {
   const upload = await findPublishedUploadById(req.params.id);
   if (!upload) return next(new AppError('Presentation not found.', 404));
 
-  const response = await fetch(getPrivateDownloadUrl(upload.cloudinary_public_id));
-  if (!response.ok) return next(new AppError('Unable to retrieve the presentation.', 502));
-
-  res.setHeader('Content-Type', upload.mime_type || 'application/octet-stream');
-  res.setHeader('Content-Disposition', disposition === 'attachment'
-    ? `attachment; filename="${String(upload.original_filename || 'presentation').replace(/[%"'\r\n]/g, '_')}"`
-    : 'inline');
-  res.send(Buffer.from(await response.arrayBuffer()));
+  await sendStoredFile(res, upload.storage_key, {
+    mimeType: upload.mime_type || 'application/octet-stream',
+    filename: disposition === 'attachment' ? upload.original_filename || 'presentation' : undefined,
+    disposition,
+    notFoundMessage: 'Unable to retrieve the presentation from disk.',
+  });
 }
 
 exports.downloadPresentation = catchAsync((req, res, next) =>

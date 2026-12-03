@@ -1,13 +1,8 @@
 const { randomUUID } = require('crypto');
 const AppError = require('../utils/appError');
 const catchAsync = require('../middleware/catchAsync');
-const {
-  uploadBuffer,
-  destroyResource,
-  getOriginalFilename,
-  getPrivateDownloadUrl,
-  createDirectUploadSignature,
-} = require('../config/cloudinary');
+const sendStoredFile = require('../utils/sendStoredFile');
+const { saveBuffer, removeStoredFile } = require('../config/fileStorage');
 const {
   createUpload,
   findUploadsByUser,
@@ -53,103 +48,43 @@ function getMetadata(req, type) {
       };
 }
 
-function getDirectUploadDetails(req, type) {
-  const requestedFilename = text(req.body.filename);
-  if (!requestedFilename) {
-    throw new AppError('A file name is required.', 400);
-  }
-  const filename = getOriginalFilename(requestedFilename);
-
-  const folder = `cilab/${req.user.id}/${type}s`;
-  const publicId = `${filename.replace(/\.[^.]+$/, '')}-${randomUUID()}`;
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signature = createDirectUploadSignature({ folder, public_id: publicId, timestamp });
-
-  return {
-    apiKey: process.env.CLOUDINARY_API_KEY,
-    cloudName: process.env.CLOUDINARY_CLOUD_NAME,
-    folder,
-    publicId,
-    resourceType: 'raw',
-    timestamp,
-    signature,
-  };
-}
-
 async function handleUpload(req, res, next, type) {
   if (!req.file) return next(new AppError('A file is required.', 400));
   const title = text(req.body[type === 'paper' ? 'paper_title' : 'presentation_title']);
   if (!title) return next(new AppError(`${type === 'paper' ? 'Paper' : 'Presentation'} title is required.`, 400));
 
-  const folder = `cilab/${req.user.id}/${type}s`;
-  const cloudinaryResult = await uploadBuffer(req.file.buffer, {
-    folder,
-    resource_type: 'raw',
-    public_id: getOriginalFilename(req.file.originalname),
-    overwrite: false,
-  });
-
+  const fileKey = await saveBuffer(req.file.buffer, `cilab/${type}s`, req.file.originalname);
   const metadata = getMetadata(req, type);
 
-  const upload = await createUpload({
-    id: randomUUID(),
-    userId: req.user.id,
-    type,
-    title,
-    metadata,
-    originalFilename: req.file.originalname,
-    mimeType: req.file.mimetype,
-    fileSize: req.file.size,
-    publicId: cloudinaryResult.public_id,
-    url: cloudinaryResult.secure_url,
-    status: req.user.app_role === 'ADMIN' ? 'approved' : 'pending',
-    reviewedBy: req.user.app_role === 'ADMIN' ? req.user.id : null,
-  });
+  let upload;
+  try {
+    upload = await createUpload({
+      id: randomUUID(),
+      userId: req.user.id,
+      type,
+      title,
+      metadata,
+      originalFilename: req.file.originalname,
+      mimeType: req.file.mimetype,
+      fileSize: req.file.size,
+      storageKey: fileKey,
+      status: req.user.app_role === 'ADMIN' ? 'approved' : 'pending',
+      reviewedBy: req.user.app_role === 'ADMIN' ? req.user.id : null,
+    });
+  } catch (error) {
+    await removeStoredFile(fileKey);
+    throw error;
+  }
 
-  res.status(201).json({ success: true, message: `${type === 'paper' ? 'Paper' : 'Presentation'} uploaded successfully.`, upload });
+  const uploadDetails = { ...upload };
+  delete uploadDetails.storage_key;
+  uploadDetails.file_url = `/api/uploads/${upload.id}/file`;
+  res.status(201).json({
+    success: true,
+    message: `${type === 'paper' ? 'Paper' : 'Presentation'} uploaded successfully.`,
+    upload: uploadDetails,
+  });
 }
-
-exports.createPaperUploadSignature = catchAsync(async (req, res) => {
-  const details = getDirectUploadDetails(req, 'paper');
-  res.json({ success: true, upload: details });
-});
-
-exports.finalizePaperUpload = catchAsync(async (req, res, next) => {
-  const publicId = text(req.body.cloudinary_public_id);
-  const originalFilename = text(req.body.original_filename);
-  const mimeType = text(req.body.mime_type);
-  const cloudinaryUrl = text(req.body.cloudinary_url);
-  const fileSize = Number(req.body.file_size);
-  const expectedFolder = `cilab/${req.user.id}/papers/`;
-
-  if (!publicId || !publicId.startsWith(expectedFolder) || !originalFilename || !cloudinaryUrl) {
-    return next(new AppError('The uploaded file is invalid.', 400));
-  }
-  if (mimeType !== 'application/pdf' || !Number.isSafeInteger(fileSize) || fileSize <= 0 || fileSize > 50 * 1024 * 1024) {
-    return next(new AppError('Only PDF files up to 50MB are allowed.', 400));
-  }
-
-  const title = text(req.body.paper_title);
-  if (!title) return next(new AppError('Paper title is required.', 400));
-
-  const metadata = getMetadata(req, 'paper');
-  const upload = await createUpload({
-    id: randomUUID(),
-    userId: req.user.id,
-    type: 'paper',
-    title,
-    metadata,
-    originalFilename,
-    mimeType,
-    fileSize,
-    publicId,
-    url: cloudinaryUrl,
-    status: req.user.app_role === 'ADMIN' ? 'approved' : 'pending',
-    reviewedBy: req.user.app_role === 'ADMIN' ? req.user.id : null,
-  });
-
-  res.status(201).json({ success: true, message: 'Paper uploaded successfully.', upload });
-});
 
 exports.uploadPaper = catchAsync((req, res, next) => handleUpload(req, res, next, 'paper'));
 exports.uploadPresentation = catchAsync((req, res, next) => handleUpload(req, res, next, 'presentation'));
@@ -157,10 +92,11 @@ exports.getMyUploads = catchAsync(async (req, res) => {
   const uploads = await findUploadsByUser(req.user.id, req.user.email);
   res.json({
     success: true,
-    uploads: uploads.map((upload) => ({
-      ...upload,
-      cloudinary_url: `/api/uploads/${upload.id}/file`,
-    })),
+    uploads: uploads.map((upload) => {
+      const uploadDetails = { ...upload, file_url: `/api/uploads/${upload.id}/file` };
+      delete uploadDetails.storage_key;
+      return uploadDetails;
+    }),
   });
 });
 
@@ -169,17 +105,11 @@ exports.downloadMyUpload = catchAsync(async (req, res, next) => {
   const upload = uploads.find((item) => item.id === req.params.id);
   if (!upload) return next(new AppError('Upload not found.', 404));
 
-  const response = await fetch(getPrivateDownloadUrl(upload.cloudinary_public_id));
-  if (!response.ok) {
-    return next(new AppError('Unable to retrieve the uploaded file.', 502));
-  }
-
-  res.setHeader('Content-Type', upload.mime_type || 'application/octet-stream');
-  res.setHeader(
-    'Content-Disposition',
-    `inline; filename="${getOriginalFilename(upload.original_filename)}"`
-  );
-  res.send(Buffer.from(await response.arrayBuffer()));
+  await sendStoredFile(res, upload.storage_key, {
+    mimeType: upload.mime_type || 'application/octet-stream',
+    filename: upload.original_filename,
+    notFoundMessage: 'Uploaded file is missing from storage.',
+  });
 });
 exports.getMyUploadStats = catchAsync(async (req, res) => {
   const stats = await getUploadStatsByUser(req.user.id, req.user.email);
@@ -209,18 +139,16 @@ exports.updateMyUpload = catchAsync(async (req, res, next) => {
 
   let replacement = null;
   if (replacementFile) {
-    const cloudinaryResult = await uploadBuffer(replacementFile.buffer, {
-      folder: `cilab/${req.user.id}/${existing.upload_type}s`,
-      resource_type: 'raw',
-      public_id: `${existing.cloudinary_public_id}-replacement-${randomUUID()}`,
-      overwrite: false,
-    });
+    const fileKey = await saveBuffer(
+      replacementFile.buffer,
+      `cilab/${existing.upload_type}s`,
+      replacementFile.originalname
+    );
     replacement = {
       originalFilename: replacementFile.originalname,
       mimeType: replacementFile.mimetype,
       fileSize: replacementFile.size,
-      publicId: cloudinaryResult.public_id,
-      url: cloudinaryResult.secure_url,
+      storageKey: fileKey,
     };
   }
 
@@ -238,28 +166,30 @@ exports.updateMyUpload = catchAsync(async (req, res, next) => {
     );
   } catch (error) {
     if (replacement) {
-      await destroyResource(replacement.publicId, { resource_type: 'raw' });
+      await removeStoredFile(replacement.storageKey);
     }
     throw error;
   }
   if (!updated) {
     if (replacement) {
-      await destroyResource(replacement.publicId, { resource_type: 'raw' });
+      await removeStoredFile(replacement.storageKey);
     }
     return next(new AppError('Unable to update this upload.', 404));
   }
 
-  if (replacement && existing.cloudinary_public_id !== updated.cloudinary_public_id) {
+  if (replacement && existing.storage_key !== updated.storage_key) {
     try {
-      await destroyResource(existing.cloudinary_public_id, { resource_type: 'raw' });
+      await removeStoredFile(existing.storage_key);
     } catch (error) {
-      console.error('Unable to remove the previous upload after replacement.', error);
+      console.error('Unable to remove the previous upload from disk after replacement.', error);
     }
   }
+  const updatedDetails = { ...updated };
+  delete updatedDetails.storage_key;
   res.json({
     success: true,
     message: 'Upload updated successfully.',
-    upload: { ...updated, cloudinary_url: `/api/uploads/${updated.id}/file` },
+    upload: { ...updatedDetails, file_url: `/api/uploads/${updated.id}/file` },
   });
 });
 
@@ -268,7 +198,7 @@ exports.deleteMyUpload = catchAsync(async (req, res, next) => {
   const existing = uploads.find((item) => item.id === req.params.id);
   if (!existing) return next(new AppError('Upload not found.', 404));
 
-  await destroyResource(existing.cloudinary_public_id, { resource_type: 'raw' });
+  await removeStoredFile(existing.storage_key);
   await deleteUploadByUser(req.params.id, req.user.id, req.user.email);
   res.json({ success: true, message: 'Upload deleted successfully.' });
 });

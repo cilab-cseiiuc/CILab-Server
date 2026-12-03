@@ -4,11 +4,11 @@ async function createUpload(upload) {
   const result = await pool.query(
     `INSERT INTO uploads (
        id, user_id, upload_type, title, metadata, original_filename, mime_type,
-       file_size, cloudinary_public_id, cloudinary_url, status, reviewed_at, reviewed_by
-     ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11,
-               CASE WHEN $11 = 'approved' THEN NOW() ELSE NULL END, $12)
+       file_size, storage_key, status, reviewed_at, reviewed_by
+     ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10,
+               CASE WHEN $10 = 'approved' THEN NOW() ELSE NULL END, $11)
      RETURNING id, upload_type, title, metadata, original_filename, mime_type,
-               file_size, cloudinary_public_id, cloudinary_url, status, created_at`,
+               file_size, storage_key, status, created_at`,
     [
       upload.id,
       upload.userId,
@@ -18,8 +18,7 @@ async function createUpload(upload) {
       upload.originalFilename,
       upload.mimeType,
       upload.fileSize,
-      upload.publicId,
-      upload.url,
+      upload.storageKey,
       upload.status || 'pending',
       upload.reviewedBy || null,
     ]
@@ -63,7 +62,7 @@ async function findUploadsByUser(userId, email) {
 
   const result = await pool.query(
     `SELECT id, upload_type, title, metadata, original_filename, mime_type,
-            file_size, cloudinary_public_id, cloudinary_url, status, created_at,
+            file_size, storage_key, status, created_at,
             review_note,
             user_id = $1 AS is_owner
        FROM uploads u
@@ -77,16 +76,15 @@ async function findUploadsByUser(userId, email) {
 async function updateUploadByUser(id, userId, email, title, metadata, file = null, isAdmin = false, reviewerId = null) {
   const canMatchAuthor = typeof email === 'string' && email.trim().length > 0;
   const ownershipCondition = canMatchAuthor
-    ? `(u.user_id = $9 OR ${authoredByEmailCondition('$10')})`
-    : 'u.user_id = $9';
+    ? `(u.user_id = $8 OR ${authoredByEmailCondition('$9')})`
+    : 'u.user_id = $8';
   const values = [
     title,
     JSON.stringify(metadata),
     file?.originalFilename || null,
     file?.mimeType || null,
     file?.fileSize || null,
-    file?.publicId || null,
-    file?.url || null,
+    file?.storageKey || null,
     id,
     userId,
   ];
@@ -107,15 +105,14 @@ async function updateUploadByUser(id, userId, email, title, metadata, file = nul
             original_filename = COALESCE($3, u.original_filename),
             mime_type = COALESCE($4, u.mime_type),
             file_size = COALESCE($5, u.file_size),
-            cloudinary_public_id = COALESCE($6, u.cloudinary_public_id),
-            cloudinary_url = COALESCE($7, u.cloudinary_url),
-            status = CASE WHEN $11 THEN 'approved' ELSE 'pending' END,
+            storage_key = COALESCE($6, u.storage_key),
+            status = CASE WHEN $10 THEN 'approved' ELSE 'pending' END,
             review_note = NULL,
-            reviewed_at = CASE WHEN $11 THEN NOW() ELSE NULL END,
-            reviewed_by = CASE WHEN $11 THEN $12 ELSE NULL END
-      WHERE u.id = $8 AND ${ownershipCondition}
+            reviewed_at = CASE WHEN $10 THEN NOW() ELSE NULL END,
+            reviewed_by = CASE WHEN $10 THEN $11 ELSE NULL END
+      WHERE u.id = $7 AND ${ownershipCondition}
       RETURNING id, upload_type, title, metadata, original_filename, mime_type,
-          file_size, cloudinary_public_id, cloudinary_url, status, review_note, created_at`,
+          file_size, storage_key, status, review_note, created_at`,
     values
   );
   return result.rows[0];
@@ -131,7 +128,7 @@ async function deleteUploadByUser(id, userId, email) {
   const result = await pool.query(
     `DELETE FROM uploads AS u
       WHERE u.id = $1 AND ${ownershipCondition}
-      RETURNING id, cloudinary_public_id, upload_type`,
+      RETURNING id, storage_key, upload_type`,
     values
   );
   return result.rows[0];
@@ -139,7 +136,7 @@ async function deleteUploadByUser(id, userId, email) {
 
 async function findPublishedUploads() {
   const result = await pool.query(
-    `SELECT u.id, u.upload_type, u.title, u.metadata, u.cloudinary_url,
+    `SELECT u.id, u.upload_type, u.title, u.metadata,
             u.file_size, u.created_at, usr.name AS author_name
        FROM uploads u
        JOIN users usr ON usr.id = u.user_id
@@ -171,7 +168,7 @@ async function searchPublishedUploads(search) {
   });
 
   const result = await pool.query(
-    `SELECT u.id, u.upload_type, u.title, u.metadata, u.cloudinary_url,
+    `SELECT u.id, u.upload_type, u.title, u.metadata,
             u.file_size, u.created_at, usr.name AS author_name
        FROM uploads u
        JOIN users usr ON usr.id = u.user_id
@@ -185,7 +182,7 @@ async function searchPublishedUploads(search) {
 
 async function findPublishedUploadById(id) {
   const result = await pool.query(
-    `SELECT id, original_filename, mime_type, cloudinary_public_id
+    `SELECT id, original_filename, mime_type, storage_key
        FROM uploads
       WHERE id = $1 AND status = 'approved'`,
     [id]
@@ -239,7 +236,7 @@ async function findModerationUploads(filters = {}) {
 
   const result = await pool.query(
     `SELECT u.id, u.upload_type, u.title, u.metadata, u.original_filename,
-            u.mime_type, u.cloudinary_url, u.file_size, u.status, u.created_at,
+            u.mime_type, u.file_size, u.status, u.created_at,
             u.review_note, u.reviewed_at,
             usr.id AS author_id, usr.name AS author_name,
             usr.role AS author_role, usr.institution AS author_institution
@@ -254,7 +251,7 @@ async function findModerationUploads(filters = {}) {
 
 async function findModerationUploadById(id) {
   const result = await pool.query(
-    `SELECT id, upload_type, original_filename, mime_type, cloudinary_public_id
+    `SELECT id, upload_type, original_filename, mime_type, storage_key
        FROM uploads
       WHERE id = $1`,
     [id]

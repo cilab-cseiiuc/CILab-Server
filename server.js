@@ -12,8 +12,10 @@ const memberRequestRoutes = require('./routes/memberRequestRoutes');
 const publicStatsRoutes = require('./routes/publicStatsRoutes');
 const announcementRoutes = require('./routes/announcementRoutes');
 const publicAnnouncementRoutes = require('./routes/publicAnnouncementRoutes');
+const publicMediaRoutes = require('./routes/publicMediaRoutes');
 const errorHandler = require('./middleware/errorHandler');
 const { initializeDb } = require('./config/db');
+const { ensureUploadsDirectory } = require('./config/fileStorage');
 
 const cors = require('cors');
 const app = express();
@@ -62,6 +64,7 @@ app.use('/api/research', researchRoutes);
 app.use('/api/members', memberRoutes);
 app.use('/api/member-requests', memberRequestRoutes);
 app.use('/api/stats', publicStatsRoutes);
+app.use('/api/media', publicMediaRoutes);
 app.use('/api/announcements', publicAnnouncementRoutes);
 app.use('/api', uploadRoutes);
 app.use('/api/access-requests', accessRequestRoutes);
@@ -71,7 +74,7 @@ app.use(errorHandler);
 
 function ensureDbInitialized() {
   if (!dbInitialization) {
-    dbInitialization = initializeDb().catch((err) => {
+    dbInitialization = Promise.all([initializeDb(), ensureUploadsDirectory()]).catch((err) => {
       dbInitialization = undefined;
       throw err;
     });

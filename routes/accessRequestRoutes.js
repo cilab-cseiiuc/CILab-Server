@@ -12,5 +12,6 @@ router.get('/sent', accessRequestController.listSent);
 router.patch('/:id', accessRequestController.updateSent);
 router.patch('/:id/status', accessRequestController.updateStatus);
 router.post('/:id/paper', requireMemberAccess, upload.pdfUpload.single('paper'), accessRequestController.uploadPaper);
+router.get('/:id/paper', accessRequestController.downloadRequestPaper);
 
 module.exports = router;

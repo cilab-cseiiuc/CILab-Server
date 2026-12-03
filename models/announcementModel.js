@@ -2,7 +2,7 @@ const { pool } = require('../config/db');
 
 const SELECT_FIELDS = `
   SELECT a.id, a.kind, a.title, a.body, a.audience, a.priority, a.status, a.pinned,
-         a.publish_at, a.event_at, a.venue, a.poster, a.poster_public_id,
+         a.publish_at, a.event_at, a.venue, a.poster, a.poster_storage_key,
          a.poster_original_filename, a.poster_mime_type, a.extra_fields,
          a.created_at, a.updated_at,
          COALESCE(u.id, '') AS author_id,
@@ -106,13 +106,13 @@ async function updateAnnouncementPoster(id, poster) {
   const result = await pool.query(
     `UPDATE announcements
         SET poster = NULL,
-            poster_public_id = $1,
+            poster_storage_key = $1,
             poster_original_filename = $2,
             poster_mime_type = $3,
             updated_at = NOW()
       WHERE id = $4
       RETURNING id`,
-    [poster.publicId, poster.originalFilename, poster.mimeType, id]
+    [poster.storageKey, poster.originalFilename, poster.mimeType, id]
   );
   if (!result.rows[0]) return null;
   return getAnnouncementById(result.rows[0].id);
@@ -125,7 +125,7 @@ async function getAnnouncementById(id) {
 
 async function deleteAnnouncement(id) {
   const result = await pool.query(
-    'DELETE FROM announcements WHERE id = $1 RETURNING id',
+    'DELETE FROM announcements WHERE id = $1 RETURNING id, poster_storage_key',
     [id]
   );
   return result.rows[0];

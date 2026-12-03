@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const AppError = require('../utils/appError');
 const catchAsync = require('../middleware/catchAsync');
+const sendStoredFile = require('../utils/sendStoredFile');
+const { getOriginalFilename, saveBuffer, removeStoredFile } = require('../config/fileStorage');
 const {
   listAnnouncements,
   createAnnouncement,
@@ -9,12 +11,6 @@ const {
   updateAnnouncementPoster,
   getAnnouncementById,
 } = require('../models/announcementModel');
-const {
-  getPrivateDownloadUrl,
-  getOriginalFilename,
-  uploadBuffer,
-} = require('../config/cloudinary');
-
 const KINDS = new Set(['announcement', 'notice', 'seminar']);
 const AUDIENCES = new Set(['all', 'students', 'faculty', 'admins']);
 const PRIORITIES = new Set(['normal', 'important', 'urgent']);
@@ -100,7 +96,7 @@ function serializeAnnouncement(announcement) {
     publishAt: announcement.publish_at || undefined,
     eventAt: announcement.event_at || undefined,
     venue: announcement.venue || undefined,
-    poster: announcement.poster_public_id
+    poster: announcement.poster_storage_key
       ? `/api/announcements/${announcement.id}/preview`
       : (announcement.poster || undefined),
     extraFields: announcement.extra_fields || [],
@@ -116,17 +112,29 @@ exports.uploadPoster = catchAsync(async (req, res, next) => {
   const announcement = await getAnnouncementById(req.params.id);
   if (!announcement) return next(new AppError('Announcement not found.', 404));
 
-  const publicId = `announcements/${req.params.id}/${crypto.randomUUID()}`;
-  const result = await uploadBuffer(req.file.buffer, {
-    resource_type: 'raw',
-    public_id: publicId,
-    type: 'upload',
-  });
-  const updated = await updateAnnouncementPoster(req.params.id, {
-    publicId: result.public_id,
-    originalFilename: getOriginalFilename(req.file.originalname),
-    mimeType: req.file.mimetype,
-  });
+  const fileKey = await saveBuffer(req.file.buffer, 'announcements', req.file.originalname);
+  let updated;
+  try {
+    updated = await updateAnnouncementPoster(req.params.id, {
+      storageKey: fileKey,
+      originalFilename: getOriginalFilename(req.file.originalname),
+      mimeType: req.file.mimetype,
+    });
+  } catch (error) {
+    await removeStoredFile(fileKey);
+    throw error;
+  }
+  if (!updated) {
+    await removeStoredFile(fileKey);
+    return next(new AppError('Announcement not found.', 404));
+  }
+  if (announcement.poster_storage_key && announcement.poster_storage_key !== fileKey) {
+    try {
+      await removeStoredFile(announcement.poster_storage_key);
+    } catch (error) {
+      console.error('Unable to remove the previous announcement poster from disk:', error);
+    }
+  }
 
   res.json({
     success: true,
@@ -137,16 +145,14 @@ exports.uploadPoster = catchAsync(async (req, res, next) => {
 
 exports.previewPoster = catchAsync(async (req, res, next) => {
   const announcement = await getAnnouncementById(req.params.id);
-  if (!announcement || announcement.status !== 'published' || !announcement.poster_public_id) {
+  if (!announcement || announcement.status !== 'published' || !announcement.poster_storage_key) {
     return next(new AppError('Announcement poster not found.', 404));
   }
 
-  const response = await fetch(getPrivateDownloadUrl(announcement.poster_public_id));
-  if (!response.ok) return next(new AppError('Unable to retrieve the announcement poster.', 502));
-
-  res.setHeader('Content-Type', announcement.poster_mime_type || 'application/pdf');
-  res.setHeader('Content-Disposition', 'inline');
-  res.send(Buffer.from(await response.arrayBuffer()));
+  await sendStoredFile(res, announcement.poster_storage_key, {
+    mimeType: announcement.poster_mime_type || 'application/pdf',
+    notFoundMessage: 'Unable to retrieve the announcement poster from disk.',
+  });
 });
 
 exports.list = catchAsync(async (req, res) => {
@@ -211,5 +217,12 @@ exports.upsert = catchAsync(async (req, res, next) => {
 exports.remove = catchAsync(async (req, res, next) => {
   const announcement = await deleteAnnouncement(req.params.id);
   if (!announcement) return next(new AppError('Announcement not found.', 404));
+  if (announcement.poster_storage_key) {
+    try {
+      await removeStoredFile(announcement.poster_storage_key);
+    } catch (error) {
+      console.error('Unable to remove the deleted announcement poster from disk:', error);
+    }
+  }
   res.json({ success: true, message: 'Announcement removed.' });
 });

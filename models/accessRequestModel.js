@@ -59,7 +59,7 @@ async function findReceivedAccessRequests(recipientId) {
   );
   const requests = await pool.query(
     `    SELECT ar.id, ar.share_link, ar.message, ar.expires_at,
-           ar.paper_url, ar.paper_original_filename, ar.paper_uploaded_at, ar.status,
+           ar.paper_storage_key, ar.paper_url, ar.paper_original_filename, ar.paper_uploaded_at, ar.status,
             ar.created_at, ar.updated_at, ar.decided_at,
             u.id AS sender_id, u.name AS sender_name, u.email AS sender_email,
             u.role AS sender_role, u.institution AS sender_institution
@@ -97,7 +97,7 @@ async function findSentAccessRequests(senderId) {
   );
   const requests = await pool.query(
     `    SELECT ar.id, ar.share_link, ar.message, ar.expires_at,
-           ar.paper_url, ar.paper_original_filename, ar.paper_uploaded_at, ar.status,
+           ar.paper_storage_key, ar.paper_url, ar.paper_original_filename, ar.paper_uploaded_at, ar.status,
             ar.created_at, ar.updated_at, ar.decided_at,
             u.id AS recipient_id, u.name AS recipient_name, u.email AS recipient_email,
             u.role AS recipient_role, u.institution AS recipient_institution
@@ -150,7 +150,7 @@ async function uploadReceivedPaper(id, recipientId, paper) {
   try {
     await client.query('BEGIN');
     const existing = await client.query(
-      `SELECT id, group_id, paper_public_id, status
+      `SELECT id, group_id, paper_storage_key, status
          FROM access_requests
         WHERE id = $1 AND recipient_id = $2
         FOR UPDATE`,
@@ -180,7 +180,7 @@ async function uploadReceivedPaper(id, recipientId, paper) {
 
     const result = await client.query(
       `UPDATE access_requests
-          SET paper_public_id = $1,
+          SET paper_storage_key = $1,
               paper_url = $2,
               paper_original_filename = $3,
               paper_mime_type = $4,
@@ -194,7 +194,7 @@ async function uploadReceivedPaper(id, recipientId, paper) {
           AND (expires_at IS NULL OR expires_at > NOW())
         RETURNING id, group_id, paper_url, paper_original_filename, paper_uploaded_at, status`,
       [
-        paper.publicId,
+        paper.storageKey,
         paper.url,
         paper.originalFilename,
         paper.mimeType,
@@ -211,13 +211,24 @@ async function uploadReceivedPaper(id, recipientId, paper) {
 
     await closeSiblingPendingRequests(client, updated.group_id, updated.id);
     await client.query('COMMIT');
-    return { ...updated, previous_paper_public_id: current.paper_public_id };
+    return { ...updated, previous_paper_storage_key: current.paper_storage_key };
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
   } finally {
     client.release();
   }
+}
+
+async function findAccessRequestPaper(id, userId) {
+  const result = await pool.query(
+    `SELECT id, paper_storage_key, paper_original_filename, paper_mime_type
+       FROM access_requests
+      WHERE id = $1 AND (sender_id = $2 OR recipient_id = $2)
+        AND paper_storage_key IS NOT NULL`,
+    [id, userId]
+  );
+  return result.rows[0];
 }
 
 module.exports = {
@@ -227,4 +238,5 @@ module.exports = {
   updateAccessRequestStatus,
   updateSentAccessRequest,
   uploadReceivedPaper,
+  findAccessRequestPaper,
 };

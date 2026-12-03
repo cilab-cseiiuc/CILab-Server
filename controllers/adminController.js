@@ -7,7 +7,7 @@ const {
   updateUploadModeration,
   updateUploadFeatured,
 } = require('../models/uploadModel');
-const { getPrivateDownloadUrl } = require('../config/cloudinary');
+const sendStoredFile = require('../utils/sendStoredFile');
 const { getPlatformStats } = require('../models/analyticsModel');
 
 exports.getPlatformStats = catchAsync(async (req, res) => {
@@ -66,7 +66,7 @@ function serializeModerationUpload(upload) {
       academicRole: upload.author_role,
       institution: upload.author_institution,
     },
-    fileUrl: upload.cloudinary_url,
+    fileUrl: `/api/admin/moderation/${upload.id}/preview`,
     fileDownloadUrl: `/api/admin/moderation/${upload.id}/file`,
     originalFilename: upload.original_filename,
     mimeType: upload.mime_type,
@@ -83,27 +83,22 @@ exports.downloadModerationUpload = catchAsync(async (req, res, next) => {
   const upload = await findModerationUploadById(req.params.id);
   if (!upload) return next(new AppError('Upload not found.', 404));
 
-  const response = await fetch(getPrivateDownloadUrl(upload.cloudinary_public_id));
-  if (!response.ok) return next(new AppError('Unable to retrieve the uploaded file.', 502));
-
-  res.setHeader('Content-Type', upload.mime_type || 'application/octet-stream');
-  res.setHeader(
-    'Content-Disposition',
-    `attachment; filename="${String(upload.original_filename || 'upload').replace(/[%"'\r\n]/g, '_')}"`
-  );
-  res.send(Buffer.from(await response.arrayBuffer()));
+  await sendStoredFile(res, upload.storage_key, {
+    mimeType: upload.mime_type || 'application/octet-stream',
+    filename: upload.original_filename || 'upload',
+    disposition: 'attachment',
+    notFoundMessage: 'Unable to retrieve the uploaded file from disk.',
+  });
 });
 
 exports.previewModerationUpload = catchAsync(async (req, res, next) => {
   const upload = await findModerationUploadById(req.params.id);
   if (!upload) return next(new AppError('Upload not found.', 404));
 
-  const response = await fetch(getPrivateDownloadUrl(upload.cloudinary_public_id));
-  if (!response.ok) return next(new AppError('Unable to retrieve the uploaded file.', 502));
-
-  res.setHeader('Content-Type', upload.mime_type || 'application/octet-stream');
-  res.setHeader('Content-Disposition', 'inline');
-  res.send(Buffer.from(await response.arrayBuffer()));
+  await sendStoredFile(res, upload.storage_key, {
+    mimeType: upload.mime_type || 'application/octet-stream',
+    notFoundMessage: 'Unable to retrieve the uploaded file from disk.',
+  });
 });
 
 exports.listModerationUploads = catchAsync(async (req, res) => {
