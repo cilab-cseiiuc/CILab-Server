@@ -246,7 +246,7 @@ async function deleteUser(id) {
 async function getUserById(id) {
   const result = await pool.query(
     `SELECT id, name, email, scholar_id, institution, role, app_role, status, created_at, last_active_at,
-            avatar_url, avatar_public_id
+            avatar_url, avatar_storage_key
        FROM users WHERE id = $1`,
     [id]
   );
@@ -320,26 +320,35 @@ async function updatePasswordWithResetToken(userId, passwordHash) {
   return result.rows[0];
 }
 
-/** Returns the previous avatar's public id so the caller can delete the old image. */
-async function setAvatar(userId, url, publicId) {
+async function setAvatar(userId, url, storageKey) {
   const result = await pool.query(
     `UPDATE users u
-        SET avatar_url = $2, avatar_public_id = $3
-       FROM (SELECT id, avatar_public_id FROM users WHERE id = $1) prev
+        SET avatar_url = $2, avatar_storage_key = $3
+       FROM (SELECT id, avatar_storage_key FROM users WHERE id = $1) prev
       WHERE u.id = prev.id
-      RETURNING u.avatar_url, prev.avatar_public_id AS previous_public_id`,
-    [userId, url, publicId]
+      RETURNING u.avatar_url, prev.avatar_storage_key AS previous_storage_key`,
+    [userId, url, storageKey]
   );
   return result.rows[0];
 }
 
-async function getAvatarPublicId(userId) {
-  const result = await pool.query('SELECT avatar_public_id FROM users WHERE id = $1', [userId]);
-  return result.rows[0]?.avatar_public_id || null;
+async function getAvatarStorageKey(userId) {
+  const result = await pool.query('SELECT avatar_storage_key FROM users WHERE id = $1', [userId]);
+  return result.rows[0]?.avatar_storage_key || null;
 }
 
 async function clearAvatar(userId) {
-  await pool.query('UPDATE users SET avatar_url = NULL, avatar_public_id = NULL WHERE id = $1', [userId]);
+  await pool.query('UPDATE users SET avatar_url = NULL, avatar_storage_key = NULL WHERE id = $1', [userId]);
+}
+
+async function findAvatarStorageKey(userId) {
+  const result = await pool.query(
+    `SELECT avatar_storage_key
+       FROM users
+      WHERE id = $1 AND status = 'active' AND avatar_storage_key IS NOT NULL`,
+    [userId]
+  );
+  return result.rows[0]?.avatar_storage_key || null;
 }
 
 async function getShareToken(userId) {
@@ -372,7 +381,8 @@ async function findUserByShareToken(token) {
 
 module.exports = {
   setAvatar,
-  getAvatarPublicId,
+  getAvatarStorageKey,
+  findAvatarStorageKey,
   clearAvatar,
   getShareToken,
   setShareTokenIfMissing,

@@ -36,7 +36,7 @@ exports.revokeShare = catchAsync(async (req, res) => {
 
 function serializeUpload(upload) {
   const fileRoute = upload.upload_type === 'paper' ? 'pdf' : 'presentation';
-  return { ...upload, cloudinary_url: `/api/research/${upload.id}/${fileRoute}` };
+  return { ...upload, file_url: `/api/research/${upload.id}/${fileRoute}` };
 }
 
 exports.getPublicContributions = catchAsync(async (req, res, next) => {

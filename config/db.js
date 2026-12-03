@@ -36,6 +36,21 @@ async function initializeDb() {
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS share_token TEXT`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_public_id TEXT`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_storage_key TEXT`);
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'avatar_public_id'
+      ) THEN
+        UPDATE users
+           SET avatar_storage_key = avatar_public_id,
+               avatar_url = '/api/media/avatars/' || id
+         WHERE avatar_storage_key IS NULL AND avatar_public_id IS NOT NULL;
+      END IF;
+    END $$;
+  `);
   await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS users_share_token_key ON users (share_token) WHERE share_token IS NOT NULL`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS pending_registrations (

@@ -61,7 +61,7 @@ async function findApprovedUploadsByUser(userId, email) {
     : 'u.user_id = $1';
 
   const result = await pool.query(
-    `SELECT u.id, u.upload_type, u.title, u.metadata, u.cloudinary_url,
+    `SELECT u.id, u.upload_type, u.title, u.metadata,
             u.file_size, u.created_at, usr.name AS author_name
        FROM uploads u
        JOIN users usr ON usr.id = u.user_id

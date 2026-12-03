@@ -8,10 +8,10 @@ const {
   updateUserProfile,
   findUsers,
   setAvatar,
-  getAvatarPublicId,
+  getAvatarStorageKey,
   clearAvatar,
 } = require('../models/userModel');
-const { uploadBuffer, destroyResource } = require('../config/cloudinary');
+const { saveBuffer, removeStoredFile } = require('../config/fileStorage');
 const { createToken } = require('./authController');
 const { findLatestRequestByUserId } = require('../models/memberRequestModel');
 
@@ -101,10 +101,10 @@ exports.updateProfile = catchAsync(async (req, res, next) => {
 });
 
 // Best effort: a failed cleanup must never fail the user's request.
-async function discardImage(publicId) {
-  if (!publicId) return;
+async function discardImage(storageKey) {
+  if (!storageKey) return;
   try {
-    await destroyResource(publicId, { resource_type: 'image', invalidate: true });
+    await removeStoredFile(storageKey);
   } catch (err) {
     console.error('Failed to delete old avatar:', err.message);
   }
@@ -113,30 +113,30 @@ async function discardImage(publicId) {
 exports.uploadAvatar = catchAsync(async (req, res, next) => {
   if (!req.file) return next(new AppError('Choose an image to upload.', 400));
 
-  const result = await uploadBuffer(req.file.buffer, {
-    folder: 'cilab/avatars',
-    resource_type: 'image',
-    public_id: `${req.user.id}-${Date.now()}`,
-    overwrite: false,
-    // Square, face-centred crop so every avatar renders consistently.
-    transformation: [{ width: 512, height: 512, crop: 'fill', gravity: 'face' }],
-    quality: 'auto',
-    fetch_format: 'auto',
-  });
-
-  const saved = await setAvatar(req.user.id, result.secure_url, result.public_id);
+  const storageKey = await saveBuffer(req.file.buffer, 'avatars', req.file.originalname);
+  let saved;
+  try {
+    saved = await setAvatar(
+      req.user.id,
+      `/api/media/avatars/${encodeURIComponent(req.user.id)}`,
+      storageKey
+    );
+  } catch (error) {
+    await removeStoredFile(storageKey);
+    throw error;
+  }
   if (!saved) {
-    await discardImage(result.public_id);
+    await discardImage(storageKey);
     return next(new AppError('User not found.', 404));
   }
-  await discardImage(saved.previous_public_id);
+  await discardImage(saved.previous_storage_key);
 
   res.json({ success: true, message: 'Profile photo updated.', avatarUrl: saved.avatar_url });
 });
 
 exports.deleteAvatar = catchAsync(async (req, res) => {
-  const publicId = await getAvatarPublicId(req.user.id);
+  const storageKey = await getAvatarStorageKey(req.user.id);
   await clearAvatar(req.user.id);
-  await discardImage(publicId);
+  await discardImage(storageKey);
   res.json({ success: true, message: 'Profile photo removed.', avatarUrl: null });
 });
