@@ -34,8 +34,17 @@ exports.createToken = createToken;
 exports.register = catchAsync(async (req, res, next) => {
   const { name, email, password, scholarId, institution, role } = req.body;
 
-  if (!name || !email || !password || !scholarId || !institution || !role) {
+  if (!name || !email || !password || !institution || !role) {
     return next(new AppError('Missing required registration fields.', 400));
+  }
+
+  if (scholarId !== undefined && scholarId !== null && typeof scholarId !== 'string') {
+    return next(new AppError('Scholar ID must be a string.', 400));
+  }
+
+  if (typeof scholarId === 'string' &&
+      /(?:https?:\/\/|www\.)|[/:?#]|\b[\w-]+\.[a-z]{2,}\b/i.test(scholarId.trim())) {
+    return next(new AppError('Scholar ID must not be a link.', 400));
   }
 
   if (typeof email !== 'string' || !email.includes('@')) {
@@ -47,7 +56,7 @@ exports.register = catchAsync(async (req, res, next) => {
   }
 
   const normalizedEmail = email.toLowerCase().trim();
-  const normalizedScholarId = String(scholarId).trim();
+  const normalizedScholarId = typeof scholarId === 'string' ? scholarId.trim() || null : null;
   await deleteExpiredPendingRegistrations();
 
   const existingEmail = await findUserByEmail(normalizedEmail);
@@ -55,9 +64,11 @@ exports.register = catchAsync(async (req, res, next) => {
     return next(new AppError('Email is already registered.', 409));
   }
 
-  const existingScholarId = await findUserByScholarId(normalizedScholarId);
-  if (existingScholarId) {
-    return next(new AppError('Scholar ID is already registered.', 409));
+  if (normalizedScholarId) {
+    const existingScholarId = await findUserByScholarId(normalizedScholarId);
+    if (existingScholarId) {
+      return next(new AppError('Scholar ID is already registered.', 409));
+    }
   }
 
   const pendingEmail = await findPendingRegistrationByEmail(normalizedEmail);
@@ -65,9 +76,11 @@ exports.register = catchAsync(async (req, res, next) => {
     return next(new AppError('A verification email has already been sent to this address.', 409));
   }
 
-  const pendingScholarId = await findPendingRegistrationByScholarId(normalizedScholarId);
-  if (pendingScholarId) {
-    return next(new AppError('A verification email has already been sent for this Scholar ID.', 409));
+  if (normalizedScholarId) {
+    const pendingScholarId = await findPendingRegistrationByScholarId(normalizedScholarId);
+    if (pendingScholarId) {
+      return next(new AppError('A verification email has already been sent for this Scholar ID.', 409));
+    }
   }
 
   const hashedPassword = await bcrypt.hash(password, 12);

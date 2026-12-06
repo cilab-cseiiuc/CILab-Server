@@ -17,7 +17,7 @@ async function initializeDb() {
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
       password TEXT NOT NULL,
-      scholar_id TEXT NOT NULL UNIQUE,
+      scholar_id TEXT UNIQUE,
       institution TEXT NOT NULL,
       role TEXT NOT NULL,
       app_role TEXT NOT NULL DEFAULT 'USER',
@@ -28,6 +28,7 @@ async function initializeDb() {
   `;
 
   await pool.query(createTableQuery);
+  await pool.query(`ALTER TABLE users ALTER COLUMN scholar_id DROP NOT NULL`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS app_role TEXT NOT NULL DEFAULT 'USER'`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ`);
@@ -58,7 +59,7 @@ async function initializeDb() {
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
       password TEXT NOT NULL,
-      scholar_id TEXT NOT NULL UNIQUE,
+      scholar_id TEXT UNIQUE,
       institution TEXT NOT NULL,
       role TEXT NOT NULL,
       verification_token_hash TEXT NOT NULL UNIQUE,
@@ -66,6 +67,7 @@ async function initializeDb() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `);
+  await pool.query(`ALTER TABLE pending_registrations ALTER COLUMN scholar_id DROP NOT NULL`);
   await pool.query(
     `UPDATE users SET app_role = 'USER' WHERE app_role IS NULL OR app_role NOT IN ('USER', 'MEMBER', 'ADMIN')`
   );
